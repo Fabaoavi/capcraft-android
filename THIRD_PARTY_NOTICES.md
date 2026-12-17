@@ -262,3 +262,12 @@ https://unsplash.com/photos/2v921tlqdXE), used under the Unsplash License. The s
 and is embedded in the app; each card is the effect's own shader run over
 it on the GPU when the app first needs the card (`concat-host`'s
 `cards.rs`).
+
+## OPUS-MT Neural Machine Translation Models
+
+On-device bilingual subtitle translation uses quantized ONNX conversions of
+Helsinki-NLP OPUS-MT MarianMT models (`Xenova/opus-mt-*`, derived from
+`Helsinki-NLP/OPUS-MT-train`, Jörg Tiedemann and Santhosh Thottingal, University
+of Helsinki), licensed under the Creative Commons Attribution 4.0 International
+License (CC-BY-4.0, https://creativecommons.org/licenses/by/4.0/) and executed
+locally via ONNX Runtime (`ort`) and Hugging Face `tokenizers` (Apache-2.0).

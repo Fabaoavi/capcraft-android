@@ -70,6 +70,14 @@ const KNOWN_MODELS: &[KnownModel] = &[
         english_only: false,
     },
     KnownModel {
+        id: "base-q5_1",
+        label: "Base Compact (Multilingual)",
+        blurb: "Compact multilingual model: solid captions at ~60 MB.",
+        approx_bytes: 59_707_625,
+        sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+        english_only: false,
+    },
+    KnownModel {
         id: "base.en",
         label: "Base (English)",
         blurb: "The sweet spot: solid captions at ~10x realtime.",
@@ -83,6 +91,14 @@ const KNOWN_MODELS: &[KnownModel] = &[
         blurb: "Solid captions, any language.",
         approx_bytes: 147_951_465,
         sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+        english_only: false,
+    },
+    KnownModel {
+        id: "small-q5_1",
+        label: "Small Compact (Multilingual)",
+        blurb: "Higher accuracy, any language, compact download.",
+        approx_bytes: 190_085_487,
+        sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         english_only: false,
     },
     KnownModel {
@@ -340,6 +356,17 @@ pub struct Segment {
     pub text: String,
 }
 
+/// Result of a transcription run: the timed segments and the ISO 639-1
+/// language code Whisper heard (or was asked to listen for).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionOutput {
+    /// ISO 639-1 language code heard, e.g. `"pt"` or `"en"`.
+    pub language: String,
+    /// Timed caption segments relative to the transcribed window's start.
+    pub segments: Vec<Segment>,
+}
+
 /// What to transcribe.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -354,8 +381,12 @@ pub struct TranscribeRequest {
     pub source_start: f64,
     /// How much source the clip covers, in seconds (`duration * speed`).
     pub window: f64,
-    /// Which model to use, e.g. "base.en".
+    /// Which model to use, e.g. "base-q5_1".
     pub model_id: String,
+    /// Spoken language ISO 639-1 code (e.g. `"pt"`, `"en"`, `"es"`), or
+    /// `None` / `Some("auto")` to auto-detect on multilingual models.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 struct LoadedModel {
@@ -487,19 +518,32 @@ impl Transcriber {
     }
 
     /// Transcribes one clip's audio window into caption segments. Blocks
-    /// for the whole run: run it on its own thread. `progress` is told each
-    /// stage as it begins, and in whisper's work each window it starts:
-    /// whisper reads thirty seconds at a time, so `next` is a window on.
-    ///
-    /// Timestamps come back relative to the window: 0 is `source_start`. The
-    /// caller owns the clip, so the map onto the timeline (divide by speed,
-    /// add the clip's start) happens there, next to the numbers it needs.
+    /// for the whole run: run it on its own thread.
     pub fn transcribe(
         &self,
         dirs: &AppDirs,
         request: &TranscribeRequest,
-        mut progress: impl FnMut(JobStage) + Send + 'static,
+        progress: impl FnMut(JobStage) + Send + 'static,
     ) -> Result<Vec<Segment>, String> {
+        self.transcribe_with_language(dirs, request, progress)
+            .map(|output| output.segments)
+    }
+
+    /// Transcribes one clip's audio window into caption segments, returning
+    /// both the segments and the detected (or requested) ISO 639-1 language
+    /// code. Blocks for the whole run: run it on its own thread. `progress` is
+    /// told each stage as it begins, and in whisper's work each window it
+    /// starts: whisper reads thirty seconds at a time, so `next` is a window on.
+    ///
+    /// Timestamps come back relative to the window: 0 is `source_start`. The
+    /// caller owns the clip, so the map onto the timeline (divide by speed,
+    /// add the clip's start) happens there, next to the numbers it needs.
+    pub fn transcribe_with_language(
+        &self,
+        dirs: &AppDirs,
+        request: &TranscribeRequest,
+        mut progress: impl FnMut(JobStage) + Send + 'static,
+    ) -> Result<TranscriptionOutput, String> {
         let job = self.gate.begin("transcription")?;
         let cancel = job.cancel_handle();
 
@@ -568,16 +612,21 @@ impl Transcriber {
             .unwrap_or(4);
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_n_threads(threads as i32);
-        // The language is whisper's to hear, when it can hear more than
-        // one: a multilingual model detects it from the first window. An
-        // English-only model asked for "auto" still runs the detection,
-        // over a vocabulary it was never trained on, and "hears" Thai at
-        // one percent - so it is simply told English.
-        params.set_language(Some(if context.is_multilingual() {
-            "auto"
+        // The language is either explicitly requested by the user or detected
+        // by whisper when the model is multilingual. An English-only model
+        // asked for "auto" still runs detection over a vocabulary it was never
+        // trained on, so it is always told English.
+        let requested_lang = request
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("auto"));
+        let effective_lang = if context.is_multilingual() {
+            requested_lang.unwrap_or("auto")
         } else {
             "en"
-        }));
+        };
+        params.set_language(Some(effective_lang));
         params.set_print_special(false);
         params.set_print_progress(false);
         params.set_print_realtime(false);
@@ -630,7 +679,16 @@ impl Transcriber {
             return Err("transcription cancelled".to_owned());
         }
 
-        Ok(state
+        let detected = if !context.is_multilingual() {
+            "en".to_owned()
+        } else if let Some(lang) = requested_lang {
+            lang.to_lowercase()
+        } else {
+            let lang_id = state.full_lang_id_from_state();
+            whisper_rs::get_lang_str(lang_id).unwrap_or("en").to_owned()
+        };
+
+        let segments = state
             .as_iter()
             .filter_map(|segment| {
                 // Whisper's timestamps are centiseconds.
@@ -640,7 +698,12 @@ impl Transcriber {
                 let text = segment.to_str_lossy().ok()?.trim().to_owned();
                 keep_segment(start, end, text)
             })
-            .collect())
+            .collect();
+
+        Ok(TranscriptionOutput {
+            language: detected,
+            segments,
+        })
     }
 
     /// Asks the running transcription to stop at its next check.
@@ -689,6 +752,7 @@ mod tests {
                     source_start: 0.0,
                     window,
                     model_id,
+                    language: None,
                 },
                 |_| {},
             )
@@ -782,6 +846,7 @@ mod real_audio {
             source_start: 0.0,
             window: 30.0,
             model_id: "tiny.en".to_owned(),
+            language: None,
         };
         let segments = transcriber
             .transcribe(&dirs, &request, |stage| eprintln!("{stage:?}"))

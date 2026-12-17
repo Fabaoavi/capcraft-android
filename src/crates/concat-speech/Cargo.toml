@@ -87,7 +87,9 @@ ort = { workspace = true, optional = true, features = ["coreml"] }
 ort = { workspace = true, optional = true, features = ["directml"] }
 
 [features]
+default = ["translate"]
 chatterbox = ["dep:ort", "dep:tokenizers", "dep:concat-vision"]
+translate = ["dep:ort", "dep:tokenizers", "dep:concat-vision"]
 
 [lints]
 workspace = true

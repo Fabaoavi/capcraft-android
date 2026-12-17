@@ -20,9 +20,15 @@
 #[cfg(feature = "chatterbox")]
 pub mod chatterbox;
 pub mod transcribe;
+#[cfg(feature = "translate")]
+pub mod translate;
+#[cfg(feature = "translate")]
+mod translate_models;
 pub mod tts;
 
 pub use transcribe::Transcriber;
+#[cfg(feature = "translate")]
+pub use translate::Translator;
 pub use tts::Speech;
 
 /// Whether the voices ask for the machine's own accelerator: CoreML, the
