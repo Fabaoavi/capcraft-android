@@ -1,25 +1,34 @@
 package io.github.artcraftandroid.capcraft.ui.editor.panels
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.github.artcraftandroid.capcraft.captions.CaptionStyleStore
 import io.github.artcraftandroid.capcraft.core.ClipBox
 import io.github.artcraftandroid.capcraft.engine.Threads
 import io.github.artcraftandroid.capcraft.ui.Glyph
@@ -53,7 +62,11 @@ fun BasicPanel(vm: EditorViewModel) {
     val scale = box?.scale ?: json.optDouble("scale", 1.0)
     val rotation = json.optDouble("rotation", 0.0).takeIf { clip.keysUs.isEmpty() } ?: (box?.rotation ?: 0.0)
 
-    /** Sets the clip's [property] to [value]: on its key under the playhead when it has keys. */
+    val isCaption = clip.id in vm.captions
+    var toAllLanguage by remember(clip.id) { mutableStateOf(isCaption) }
+    val captionLang = remember(clip.id, vm.timeline?.revision) { vm.captionLangOf(clip.id) }
+
+    /** Sets the clip's [property] to [value]: on its key under the playhead when it has keys, or across its caption language track when ticked. */
     fun set(property: String, value: Double, gesture: String?) {
         if (clip.keysUs.isNotEmpty()) {
             val at = ((vm.playhead - clip.startUs).toDouble() / clip.durationUs.coerceAtLeast(1)).coerceIn(0.0, 1.0)
@@ -61,6 +74,13 @@ fun BasicPanel(vm: EditorViewModel) {
                 JSONObject().put("op", "setClipKey").put("clipId", clip.id).put("property", property).put("at", at).put("value", value),
                 gesture,
             )
+        } else if (isCaption && toAllLanguage) {
+            val targets = vm.captionIdsForSameLanguage(clip.id).ifEmpty { listOf(clip.id) }
+            val batch = JSONArray()
+            targets.forEach { targetId ->
+                batch.put(JSONObject().put("op", "setClipTransform").put("clipId", targetId).put(property, value))
+            }
+            vm.command(JSONObject().put("op", "batch").put("commands", batch), gesture)
         } else {
             vm.command(JSONObject().put("op", "setClipTransform").put("clipId", clip.id).put(property, value), gesture)
         }
@@ -74,6 +94,16 @@ fun BasicPanel(vm: EditorViewModel) {
                 batch.put(JSONObject().put("op", "setClipKey").put("clipId", clip.id).put("property", p).put("at", at).put("value", v))
             }
             vm.command(JSONObject().put("op", "batch").put("commands", batch))
+        } else if (isCaption && toAllLanguage) {
+            val targets = vm.captionIdsForSameLanguage(clip.id).ifEmpty { listOf(clip.id) }
+            val batch = JSONArray()
+            targets.forEach { targetId ->
+                batch.put(
+                    JSONObject().put("op", "setClipTransform").put("clipId", targetId)
+                        .put("offsetX", 0.0).put("offsetY", 0.0).put("scale", 1.0).put("rotation", 0.0),
+                )
+            }
+            vm.command(JSONObject().put("op", "batch").put("commands", batch))
         } else {
             vm.command(
                 JSONObject().put("op", "setClipTransform").put("clipId", clip.id)
@@ -82,7 +112,7 @@ fun BasicPanel(vm: EditorViewModel) {
         }
     }
 
-    PanelFrame("Basic", vm, height = 210.dp, left = {
+    PanelFrame("Basic", vm, height = if (isCaption && clip.keysUs.isEmpty()) 238.dp else 210.dp, left = {
         Row(Modifier.clickable(onClick = ::reset).padding(vertical = 8.dp, horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Glyph(LucideIcons.RotateCcw, Palette.DockText, size = 18.dp)
             Spacer(Modifier.width(6.dp))
@@ -99,6 +129,24 @@ fun BasicPanel(vm: EditorViewModel) {
                     ),
                     modifier = Modifier.clickable { tab = i }.padding(horizontal = 10.dp, vertical = 12.dp),
                 )
+            }
+            if (isCaption && clip.keysUs.isEmpty()) {
+                Spacer(Modifier.weight(1f))
+                Row(
+                    Modifier.clickable { toAllLanguage = !toAllLanguage }.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(16.dp).clip(CircleShape)
+                            .then(if (toAllLanguage) Modifier.background(Palette.Accent) else Modifier.border(1.5.dp, Palette.TextSecondary, CircleShape)),
+                        contentAlignment = Alignment.Center,
+                    ) { if (toAllLanguage) Box(Modifier.size(6.dp).clip(CircleShape).background(Color.Black)) }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        captionLang?.let { "All ${CaptionStyleStore.languageBadge(it)}" } ?: "All captions",
+                        style = Type.Small.copy(color = Palette.Text),
+                    )
+                }
             }
         }
         Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.Center) {

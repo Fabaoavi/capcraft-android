@@ -82,7 +82,7 @@ fun SpeechPanel(vm: EditorViewModel, captions: Boolean, clipId: String?) {
             runCatching {
                 if (captions) {
                     // the smallest multilingual model and the English one
-                    captionModels().filter { it.id == "tiny" || it.id == "base.en" || it.id == "base" }
+                    captionModels().filter { it.id == "base-q5_1" || it.id == "tiny" || it.id == "base.en" || it.id == "base" }
                 } else {
                     // the compact Kokoro first: the smallest download that reads in many voices
                     voiceModels().sortedBy { m ->

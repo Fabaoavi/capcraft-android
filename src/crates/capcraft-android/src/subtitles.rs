@@ -31,10 +31,125 @@ impl MobileSession {
     /// The timeline's captions as a SubRip file's text, in the order they
     /// play: the titles Auto captions, Auto lyrics, Enter captions or a
     /// caption file made; with none of those, the row with the most titles
-    /// (see `concat_project::srt::busiest_title_lane`).
+    /// (see `concat_project::srt::busiest_title_lane`). When bilingual
+    /// captions exist, exports both languages stacked per cue.
     pub fn captions_srt(&self) -> Result<String, MobileError> {
+        self.captions_srt_mode("bilingual".to_owned())
+    }
+
+    /// Exports captions as SubRip filtered by `mode`: `"bilingual"` (primary
+    /// and translated lines stacked per cue), `"primary"` (first language
+    /// only), or `"secondary"` (translated language only).
+    pub fn captions_srt_mode(&self, mode: String) -> Result<String, MobileError> {
         let cues = self.with_session(|session| {
             let timeline = session.project().active();
+            let clip_by_id = |id: &str| {
+                timeline
+                    .clips
+                    .iter()
+                    .find(|clip| clip.kind == ClipKind::Text && clip.id == id)
+            };
+
+            if let Some(meta) = crate::speech::caption_tracks_meta(timeline)
+                && meta.bilingual
+            {
+                let mut cues: Vec<srt::Cue> = Vec::new();
+                match mode.as_str() {
+                    "primary" => {
+                        for id in &meta.primary.clip_ids {
+                            if let Some(clip) = clip_by_id(id)
+                                && let Some(text) = clip.text.as_ref()
+                            {
+                                cues.push(srt::Cue {
+                                    start: clip.start,
+                                    end: clip.start + clip.duration,
+                                    text: text.content.clone(),
+                                });
+                            }
+                        }
+                    }
+                    "secondary" => {
+                        if let Some(sec) = &meta.secondary {
+                            for id in &sec.clip_ids {
+                                if let Some(clip) = clip_by_id(id)
+                                    && let Some(text) = clip.text.as_ref()
+                                {
+                                    cues.push(srt::Cue {
+                                        start: clip.start,
+                                        end: clip.start + clip.duration,
+                                        text: text.content.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        let mut covered = std::collections::HashSet::new();
+                        for pair in &meta.pairs {
+                            let p = clip_by_id(&pair.primary_id);
+                            let s = clip_by_id(&pair.secondary_id);
+                            match (p, s) {
+                                (Some(pc), Some(sc)) => {
+                                    covered.insert(pc.id.as_str());
+                                    covered.insert(sc.id.as_str());
+                                    let p_text =
+                                        pc.text.as_ref().map(|t| t.content.trim()).unwrap_or("");
+                                    let s_text =
+                                        sc.text.as_ref().map(|t| t.content.trim()).unwrap_or("");
+                                    let merged = match (p_text.is_empty(), s_text.is_empty()) {
+                                        (false, false) => format!("{p_text}\n{s_text}"),
+                                        (false, true) => p_text.to_owned(),
+                                        (true, false) => s_text.to_owned(),
+                                        (true, true) => continue,
+                                    };
+                                    cues.push(srt::Cue {
+                                        start: pc.start.min(sc.start),
+                                        end: (pc.start + pc.duration).max(sc.start + sc.duration),
+                                        text: merged,
+                                    });
+                                }
+                                (Some(pc), None) => {
+                                    covered.insert(pc.id.as_str());
+                                    if let Some(t) = pc.text.as_ref() {
+                                        cues.push(srt::Cue {
+                                            start: pc.start,
+                                            end: pc.start + pc.duration,
+                                            text: t.content.clone(),
+                                        });
+                                    }
+                                }
+                                (None, Some(sc)) => {
+                                    covered.insert(sc.id.as_str());
+                                    if let Some(t) = sc.text.as_ref() {
+                                        cues.push(srt::Cue {
+                                            start: sc.start,
+                                            end: sc.start + sc.duration,
+                                            text: t.content.clone(),
+                                        });
+                                    }
+                                }
+                                (None, None) => {}
+                            }
+                        }
+                        // Include any caption clips added outside pairs.
+                        for id in crate::speech::caption_ids(timeline) {
+                            if !covered.contains(id.as_str())
+                                && let Some(clip) = clip_by_id(&id)
+                                && let Some(t) = clip.text.as_ref()
+                            {
+                                cues.push(srt::Cue {
+                                    start: clip.start,
+                                    end: clip.start + clip.duration,
+                                    text: t.content.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+                cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+                return Ok(cues);
+            }
+
             let ids = crate::speech::caption_ids(timeline);
             if ids.is_empty() {
                 return Ok(srt::busiest_title_lane(timeline)

@@ -45,6 +45,8 @@ object Palette {
     val TextClip = Color(0xFFE67300)
     /** Captions, a lighter amber than titles. */
     val CaptionClip = Color(0xFFDA9208)
+    /** Secondary (translated) captions in bilingual mode. */
+    val CaptionSecondaryClip = Color(0xFF1F8A9C)
     val EffectClip = Color(0xFF7E61EE)
     val FilterClip = Color(0xFFE36BBF)
     val StickerClip = Color(0xFFDCB108)

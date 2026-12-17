@@ -136,6 +136,7 @@ fun PanelHost(vm: EditorViewModel) {
                 Panel.BatchEdit -> BatchEditPanel(vm)
                 Panel.Beats -> BeatsPanel(vm)
                 Panel.Stabilize -> StabilizePanel(vm)
+                Panel.ExportCaptions -> ExportCaptionsPanel(vm)
             }
         }
     }

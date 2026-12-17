@@ -99,6 +99,8 @@ sealed interface Panel {
     data object BatchEdit : Panel
     data object Beats : Panel
     data object Stabilize : Panel
+    /** Choosing which language(s) to write when exporting bilingual captions to SubRip. */
+    data object ExportCaptions : Panel
 
     /** What a package picker applies to. */
     enum class Target { Clip, Layer }
@@ -651,6 +653,40 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
             return read
         }
 
+    private var captionTracksRead: Pair<ULong?, io.github.artcraftandroid.capcraft.captions.CaptionTracksInfo?> = null to null
+
+    /** Per-language bilingual caption track metadata kept in `timeline.extra["capcraftCaptionTracks"]`. */
+    val captionTracks: io.github.artcraftandroid.capcraft.captions.CaptionTracksInfo?
+        get() {
+            val revision = timeline?.revision
+            if (captionTracksRead.first == revision && revision != null) return captionTracksRead.second
+            val read = runCatching {
+                io.github.artcraftandroid.capcraft.captions.CaptionTracksInfo.parse(
+                    session?.extra(io.github.artcraftandroid.capcraft.captions.CaptionTracksInfo.EXTRA_KEY),
+                )
+            }.getOrNull()
+            captionTracksRead = revision to read
+            return read
+        }
+
+    /** Whether [clipId] belongs to the primary or secondary (translated) caption track. */
+    fun captionRole(clipId: String): io.github.artcraftandroid.capcraft.captions.CaptionRole? =
+        captionTracks?.roleOf(clipId)
+
+    /** ISO 639-1 language code for [clipId] if tracked as part of bilingual captions. */
+    fun captionLangOf(clipId: String): String? =
+        captionTracks?.langOf(clipId)
+
+    /** All living caption clip IDs belonging to the same language track as [clipId]. */
+    fun captionIdsForSameLanguage(clipId: String): List<String> {
+        val tracks = captionTracks
+        val role = tracks?.roleOf(clipId)
+        if (tracks != null && role != null) {
+            return tracks.idsForRole(role).filter { clip(it) != null }
+        }
+        return captions.filter { clip(it) != null }
+    }
+
     /** Where [clip]'s beats fall on the timeline, those inside the clip. */
     fun beatTimes(clip: ClipView): List<Long> {
         val marks = beats[clip.mediaId] ?: return emptyList()
@@ -895,15 +931,20 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
 
     /**
      * The timeline's captions written as SubRip; [save] then asks where, from a name made as an
-     * export's is. A timeline with no captions says so instead.
+     * export's is. [mode] selects `"bilingual"`, `"primary"`, or `"secondary"`.
      */
-    fun exportCaptions(save: (String) -> Unit) {
+    fun exportCaptions(mode: String = "bilingual", save: (String) -> Unit) {
         val s = session ?: return
         viewModelScope.launch {
-            val result = withContext(Threads.commands) { runCatching { s.captionsSrt() } }
+            val result = withContext(Threads.commands) { runCatching { s.captionsSrtMode(mode) } }
             result.onSuccess { text ->
                 captionsOut = text
-                save("CapCraft_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date()) + ".srt")
+                val suffix = when (mode) {
+                    "primary" -> captionTracks?.primaryLang?.let { "_$it" }.orEmpty()
+                    "secondary" -> captionTracks?.secondaryLang?.let { "_$it" }.orEmpty()
+                    else -> if (captionTracks?.bilingual == true) "_bilingual" else ""
+                }
+                save("CapCraft_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date()) + suffix + ".srt")
             }.onFailure { fail(it) }
         }
     }

@@ -208,18 +208,26 @@ fun TextPanel(vm: EditorViewModel, clipId: String?, startTab: Int = 3) {
     // goes on it as soon as its id comes back.
     var creating by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<JSONObject?>(null) }
-    // a caption's look goes on every caption, as the reference's sheet does unless this is unticked
+    // a caption's look goes on every caption of the same language (or all languages if chosen)
     var toAll by remember { mutableStateOf(true) }
+    var bothLanguages by remember { mutableStateOf(false) }
     val caption = clipId != null && clipId in vm.captions
+    val clipLang = remember(clipId, vm.timeline?.revision) { clipId?.let { vm.captionLangOf(it) } }
+    val bilingualProject = remember(vm.timeline?.revision) { vm.captionTracks?.bilingual == true }
 
     fun push(next: JSONObject, gesture: String?) {
         style = next
         val target = id
         when {
             target != null && caption && toAll -> {
-                // each keeps its own words; one step for them all
+                // each keeps its own words; one step for the language track (or both languages)
+                val targetIds = if (bilingualProject && !bothLanguages) {
+                    vm.captionIdsForSameLanguage(target)
+                } else {
+                    vm.captions.toList()
+                }
                 val batch = org.json.JSONArray()
-                vm.captions.forEach { other ->
+                targetIds.forEach { other ->
                     val look = if (other == target) {
                         next
                     } else {
@@ -333,19 +341,46 @@ fun TextPanel(vm: EditorViewModel, clipId: String?, startTab: Int = 3) {
             focusManager.clearFocus()
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Timeline))
-        // the look on every caption, on the tabs that set it
+        // the look on every caption of this language (with option for both languages)
         if (caption && tab in setOf(1, 2, 3, 6)) {
             Row(
-                Modifier.padding(start = 14.dp, top = 8.dp, bottom = 2.dp).clickable { toAll = !toAll }.padding(vertical = 4.dp),
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.size(18.dp).clip(CircleShape)
-                        .then(if (toAll) Modifier.background(Palette.Accent) else Modifier.border(1.5.dp, Palette.TextSecondary, CircleShape)),
-                    contentAlignment = Alignment.Center,
-                ) { if (toAll) Box(Modifier.size(7.dp).clip(CircleShape).background(Color.Black)) }
-                Spacer(Modifier.width(8.dp))
-                Text("Apply to all captions", style = Type.Small.copy(color = Palette.Text))
+                Row(
+                    Modifier.clickable { toAll = !toAll }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(18.dp).clip(CircleShape)
+                            .then(if (toAll) Modifier.background(Palette.Accent) else Modifier.border(1.5.dp, Palette.TextSecondary, CircleShape)),
+                        contentAlignment = Alignment.Center,
+                    ) { if (toAll) Box(Modifier.size(7.dp).clip(CircleShape).background(Color.Black)) }
+                    Spacer(Modifier.width(8.dp))
+                    val langName = clipLang?.let { io.github.artcraftandroid.capcraft.captions.CaptionStyleStore.languageDisplayName(it) }
+                    Text(
+                        when {
+                            bilingualProject && !bothLanguages && langName != null -> "Apply to all $langName captions"
+                            else -> "Apply to all captions"
+                        },
+                        style = Type.Small.copy(color = Palette.Text),
+                    )
+                }
+                if (bilingualProject && toAll) {
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (bothLanguages) Palette.Accent else Color(0xFF3A3A3A))
+                            .clickable { bothLanguages = !bothLanguages }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (bothLanguages) "Both languages" else "This language",
+                            style = Type.Tiny.copy(color = if (bothLanguages) Palette.OnAccent else Palette.Text),
+                        )
+                    }
+                }
             }
         }
         if (tab != 0) {

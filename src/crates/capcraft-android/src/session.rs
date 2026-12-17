@@ -293,6 +293,90 @@ impl MobileSession {
         Ok(Self::changed(&mut state, created))
     }
 
+    /// Places caption clips across one or two text lanes in a single atomic
+    /// undo step (primary track + optional secondary translated track). Any
+    /// `replace_clip_ids` are removed first inside the same gesture so their
+    /// freed lanes can be reused cleanly.
+    pub(crate) fn place_caption_tracks(
+        &self,
+        replace_clip_ids: Vec<String>,
+        start: f64,
+        duration: f64,
+        two_lanes: bool,
+        make: impl FnOnce(String, Option<String>) -> Vec<Command>,
+        then: impl FnOnce(&Timeline, &str, Option<&str>) -> Vec<Command>,
+    ) -> Result<TimelineView, MobileError> {
+        let mut state = self.lock();
+        let gesture = self.gesture();
+        let placed = (|| {
+            if !replace_clip_ids.is_empty() {
+                Self::apply_all(
+                    &mut state,
+                    vec![Command::RemoveClips {
+                        clip_ids: replace_clip_ids,
+                        ripple: false,
+                    }],
+                    Some(&gesture),
+                )?;
+            }
+            let timeline_now = state.session.project().active().clone();
+            let primary_track =
+                match lanes::free_lane(&timeline_now, RowKind::Text, start, duration) {
+                    Some(track) => track,
+                    None => {
+                        let index = lanes::insert_index(&timeline_now, RowKind::Text);
+                        Self::apply_all(
+                            &mut state,
+                            vec![Command::InsertTrack { index }],
+                            Some(&gesture),
+                        )?
+                        .ok_or_else(|| "the primary caption lane has no id".to_owned())?
+                    }
+                };
+            let secondary_track = if two_lanes {
+                let timeline_after_first = state.session.project().active().clone();
+                let found = timeline_after_first
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(index, track)| {
+                        track.id != primary_track
+                            && lanes::role(&timeline_after_first, *index) == Some(RowKind::Text)
+                            && timeline_after_first.is_free(&track.id, start, duration, &[])
+                    })
+                    .map(|(_, track)| track.id.clone());
+                let track = match found {
+                    Some(track) => track,
+                    None => {
+                        let index = lanes::insert_index(&timeline_after_first, RowKind::Text);
+                        Self::apply_all(
+                            &mut state,
+                            vec![Command::InsertTrack { index }],
+                            Some(&gesture),
+                        )?
+                        .ok_or_else(|| "the secondary caption lane has no id".to_owned())?
+                    }
+                };
+                Some(track)
+            } else {
+                None
+            };
+            let commands = make(primary_track.clone(), secondary_track.clone());
+            let created = Self::apply_all(&mut state, commands, Some(&gesture))?;
+            let follow = then(
+                state.session.project().active(),
+                &primary_track,
+                secondary_track.as_deref(),
+            );
+            Self::apply_all(&mut state, follow, Some(&gesture))?;
+            Ok::<_, MobileError>(created)
+        })();
+        state.session.end_gesture();
+        let created = placed?;
+        Ok(Self::changed(&mut state, created))
+    }
+
     fn timeline(&self) -> Timeline {
         self.lock().session.project().active().clone()
     }

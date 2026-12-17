@@ -49,6 +49,9 @@ val appVersionCode: Int = run {
 // -Pcapcraft.unsigned=true (F-Droid's build) it is not signed at all.
 val releaseKeystore: String? = providers.environmentVariable("CAPCRAFT_KEYSTORE").orNull
 val unsignedRelease: Boolean = providers.gradleProperty("capcraft.unsigned").orNull == "true"
+val bundleModels: Boolean = providers.gradleProperty("capcraft.bundleModels").orNull == "true"
+val bundledModelsDir: File = File(cargoWorkspaceDir, "vendor/bundled-models")
+val uniffiOverrideLib: String? = providers.gradleProperty("capcraft.uniffiLib").orNull
 
 /** rustup's `cargo`, else `cargo` from PATH; `CARGO` overrides. */
 val cargoExecutable: String = run {
@@ -159,6 +162,22 @@ abstract class MaterialIconsTask : DefaultTask() {
         }
         sb.appendLine("}")
         File(pkg, "MaterialIcons.kt").writeText(sb.toString())
+    }
+}
+
+/** Copies pre-fetched default PT/EN bilingual models into APK `assets/bundled-models/`. */
+abstract class CopyBundledModels : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sourceDir: DirectoryProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val src = sourceDir.get().asFile
+        val out = File(outputDir.get().asFile, "bundled-models")
+        out.deleteRecursively()
+        if (src.isDirectory) {
+            src.copyRecursively(out, overwrite = true)
+        }
     }
 }
 
@@ -306,24 +325,41 @@ android {
 androidComponents {
     onVariants { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
-        val cargoBuild = tasks.register<CargoNdkBuild>("cargoBuild$name") {
-            group = "rust"
-            description = "Builds libcapcraft_android.so for $rustAbis"
-            cargo.set(cargoExecutable)
-            workspaceDir.set(cargoWorkspaceDir.absolutePath)
-            ndkDir.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
-            abis.set(rustAbis)
-            apiLevel.set(minApi)
-            runtimeLibs.set(sherpaLibDir)
-            // cargo knows what changed
-            outputs.upToDateWhen { false }
+        val cargoBuild = if (uniffiOverrideLib == null) {
+            tasks.register<CargoNdkBuild>("cargoBuild$name") {
+                group = "rust"
+                description = "Builds libcapcraft_android.so for $rustAbis"
+                cargo.set(cargoExecutable)
+                workspaceDir.set(cargoWorkspaceDir.absolutePath)
+                ndkDir.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
+                abis.set(rustAbis)
+                apiLevel.set(minApi)
+                runtimeLibs.set(sherpaLibDir)
+                // cargo knows what changed
+                outputs.upToDateWhen { false }
+            }
+        } else {
+            null
         }
         val bindgen = tasks.register<UniffiBindgen>("uniffiBindgen$name") {
             group = "rust"
             description = "Generates the Kotlin bindings of libcapcraft_android.so"
             cargo.set(cargoExecutable)
             workspaceDir.set(cargoWorkspaceDir.absolutePath)
-            library.set(cargoBuild.flatMap { it.outputDir.file("${rustAbis.first()}/libcapcraft_android.so") })
+            if (uniffiOverrideLib != null) {
+                library.set(File(uniffiOverrideLib))
+            } else {
+                library.set(cargoBuild!!.flatMap { it.outputDir.file("${rustAbis.first()}/libcapcraft_android.so") })
+            }
+        }
+        if (bundleModels) {
+            require(bundledModelsDir.isDirectory && File(bundledModelsDir, "manifest.tsv").isFile) {
+                "capcraft.bundleModels=true requires default models in ${bundledModelsDir.absolutePath}: run src/scripts/bundle-bilingual-models.sh first"
+            }
+            val bundled = tasks.register<CopyBundledModels>("capcraftBundledModels$name") {
+                sourceDir.set(bundledModelsDir)
+            }
+            variant.sources.assets?.addGeneratedSourceDirectory(bundled, CopyBundledModels::outputDir)
         }
         val icons = tasks.register<LucideIconsTask>("lucideIcons$name") {
             iconsDir.set(File(crateDir, "assets/icons"))
@@ -353,7 +389,9 @@ androidComponents {
         variant.sources.assets?.addGeneratedSourceDirectory(licences, CopyFiles::outputDir)
         variant.sources.java?.addGeneratedSourceDirectory(icons, LucideIconsTask::outputDir)
         variant.sources.java?.addGeneratedSourceDirectory(materialIcons, MaterialIconsTask::outputDir)
-        variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdkBuild::outputDir)
+        if (cargoBuild != null) {
+            variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdkBuild::outputDir)
+        }
         variant.sources.java?.addGeneratedSourceDirectory(bindgen, UniffiBindgen::outputDir)
     }
 }
@@ -376,4 +414,5 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.jna) { artifact { type = "aar" } }
     testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

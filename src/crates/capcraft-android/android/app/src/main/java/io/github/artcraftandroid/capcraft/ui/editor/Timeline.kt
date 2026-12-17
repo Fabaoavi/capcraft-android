@@ -956,9 +956,22 @@ private fun DrawScope.drawClip(
             vm.beatTimes(clip).forEach { t -> drawCircle(Palette.Beat, 2.5f * dp, Offset(layout.x(t), inner.bottom - 5 * dp)) }
         }
         "text", "shape" -> {
-            drawRoundRect(if (clip.id in vm.captions) Palette.CaptionClip else Palette.TextClip, inner.topLeft, inner.size, CornerRadius(radius))
-            // a title is known by its words alone
-            clipRectRounded(inner, radius) { drawLabel(clip.text.ifBlank { clip.name }.replace('\n', ' '), if (clip.kind == "text") null else textIcon, inner, measurer, dp) }
+            val captionRole = vm.captionRole(clip.id)
+            val fill = when {
+                captionRole == io.github.artcraftandroid.capcraft.captions.CaptionRole.SECONDARY -> Palette.CaptionSecondaryClip
+                clip.id in vm.captions -> Palette.CaptionClip
+                else -> Palette.TextClip
+            }
+            drawRoundRect(fill, inner.topLeft, inner.size, CornerRadius(radius))
+            // a title is known by its words alone; bilingual captions show a short language badge
+            val baseLabel = clip.text.ifBlank { clip.name }.replace('\n', ' ')
+            val label = if (vm.captionTracks?.bilingual == true && captionRole != null) {
+                val badge = vm.captionLangOf(clip.id)?.let { io.github.artcraftandroid.capcraft.captions.CaptionStyleStore.languageBadge(it) }
+                if (badge != null) "[$badge] $baseLabel" else baseLabel
+            } else {
+                baseLabel
+            }
+            clipRectRounded(inner, radius) { drawLabel(label, if (clip.kind == "text") null else textIcon, inner, measurer, dp) }
         }
         else -> {
             val filter = kind == RowKind.FILTER

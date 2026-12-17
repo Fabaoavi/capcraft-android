@@ -3,6 +3,7 @@ package io.github.artcraftandroid.capcraft
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.system.Os
+import io.github.artcraftandroid.capcraft.captions.BundledModels
 import io.github.artcraftandroid.capcraft.core.init
 import io.github.artcraftandroid.capcraft.core.trimMemory
 import java.io.File
@@ -26,6 +27,7 @@ class CapCraftApplication : Application() {
                 Os.setenv("HOME", filesDir.absolutePath, true)
                 File(cacheDir, "exports").mkdirs()
                 init(filesDir.absolutePath, cacheDir.absolutePath)
+                BundledModels.installIfPresent(this@CapCraftApplication)
                 NativeContext.start(this@CapCraftApplication)
                 engineLoaded = true
             }

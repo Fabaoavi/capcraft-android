@@ -1698,3 +1698,143 @@ fn a_drag_shows_what_the_playhead_at_rest_will() {
         delete_project(made.path).expect("deleted");
     }
 }
+
+#[test]
+fn bilingual_chunk_alignment_matches_timestamps_and_splits_evenly() {
+    let (p, s) = crate::speech::align_bilingual_chunks(
+        1.0,
+        7.0,
+        "Olá pessoal sejam muito bem vindos ao nosso canal de edição de vídeo",
+        "Hello everyone welcome very much to our video editing channel today",
+        6,
+        6,
+    );
+    assert_eq!(p.len(), s.len());
+    assert!(p.len() >= 2);
+    assert!((p.first().unwrap().0 - 1.0).abs() < 1e-6);
+    assert!((p.last().unwrap().1 - 7.0).abs() < 1e-6);
+    for (pc, sc) in p.iter().zip(&s) {
+        assert!((pc.0 - sc.0).abs() < 1e-6);
+        assert!((pc.1 - sc.1).abs() < 1e-6);
+        assert!(!pc.2.is_empty());
+        assert!(!sc.2.is_empty());
+    }
+}
+
+#[test]
+fn bilingual_captions_place_two_styled_tracks_undo_atomically_and_export_srt() {
+    start();
+    let made = create_project("Bilingual".to_owned(), 1080, 1920, 30).expect("made");
+    let session = MobileSession::open(made.path.clone()).expect("opens");
+    let primary_cfg = crate::speech::CaptionTrackConfig {
+        lang: "pt".to_owned(),
+        font_family: "Inter".to_owned(),
+        font_size: 0.036,
+        font_weight: 700.0,
+        italic: false,
+        color: "#ffffff".to_owned(),
+        stroke_width: 0.004,
+        stroke_color: "#000000".to_owned(),
+        background: String::new(),
+        shadow: false,
+        offset_y: 0.26,
+        max_words: 6,
+    };
+    let secondary_cfg = crate::speech::CaptionTrackConfig {
+        lang: "en".to_owned(),
+        font_family: "Montserrat".to_owned(),
+        font_size: 0.028,
+        font_weight: 600.0,
+        italic: true,
+        color: "#ffd60a".to_owned(),
+        stroke_width: 0.003,
+        stroke_color: "#000000".to_owned(),
+        background: "#000000aa".to_owned(),
+        shadow: true,
+        offset_y: 0.36,
+        max_words: 6,
+    };
+    let p_cues = vec![
+        (0.5, 2.5, "Olá pessoal".to_owned()),
+        (2.6, 5.0, "Vamos testar legendas".to_owned()),
+    ];
+    let s_cues = vec![
+        (0.5, 2.5, "Hello everyone".to_owned()),
+        (2.6, 5.0, "Let's test captions".to_owned()),
+    ];
+
+    let view = session
+        .place_bilingual_captions(
+            &p_cues,
+            &primary_cfg,
+            Some((&s_cues, &secondary_cfg)),
+            false,
+        )
+        .expect("placed bilingual");
+    let text_rows: Vec<_> = view
+        .rows
+        .iter()
+        .filter(|row| row.kind == RowKind::Text)
+        .collect();
+    assert_eq!(
+        text_rows.len(),
+        2,
+        "two distinct text tracks for two languages"
+    );
+    assert_eq!(session.caption_count(), 4);
+
+    let extra_json = session.extra(crate::speech::CAPTION_TRACKS.to_owned());
+    let parsed: serde_json::Value = serde_json::from_str(&extra_json).expect("valid meta");
+    assert_eq!(parsed["bilingual"], true);
+    assert_eq!(parsed["primary"]["lang"], "pt");
+    assert_eq!(parsed["secondary"]["lang"], "en");
+    assert_eq!(parsed["pairs"].as_array().unwrap().len(), 2);
+
+    // Verify independent styles landed on primary vs secondary clips.
+    let p_id = parsed["primary"]["clipIds"][0].as_str().unwrap();
+    let s_id = parsed["secondary"]["clipIds"][0].as_str().unwrap();
+    let all_clips: Vec<_> = text_rows.iter().flat_map(|r| &r.clips).collect();
+    let p_clip_json: serde_json::Value =
+        serde_json::from_str(&all_clips.iter().find(|c| c.id == p_id).unwrap().json).unwrap();
+    let s_clip_json: serde_json::Value =
+        serde_json::from_str(&all_clips.iter().find(|c| c.id == s_id).unwrap().json).unwrap();
+    assert_eq!(p_clip_json["text"]["color"], "#ffffff");
+    assert_eq!(s_clip_json["text"]["color"], "#ffd60a");
+    assert_eq!(s_clip_json["text"]["fontFamily"], "Montserrat");
+    assert_eq!(s_clip_json["text"]["italic"], true);
+    assert!((p_clip_json["offsetY"].as_f64().unwrap() - 0.26).abs() < 1e-4);
+    assert!((s_clip_json["offsetY"].as_f64().unwrap() - 0.36).abs() < 1e-4);
+
+    // Verify SRT export modes: bilingual, primary, secondary.
+    let srt_bi = session
+        .captions_srt_mode("bilingual".to_owned())
+        .expect("bilingual srt");
+    assert!(srt_bi.contains("Olá pessoal\nHello everyone"));
+    assert!(srt_bi.contains("Vamos testar legendas\nLet's test captions"));
+
+    let srt_p = session
+        .captions_srt_mode("primary".to_owned())
+        .expect("primary srt");
+    assert!(srt_p.contains("Olá pessoal"));
+    assert!(!srt_p.contains("Hello everyone"));
+
+    let srt_s = session
+        .captions_srt_mode("secondary".to_owned())
+        .expect("secondary srt");
+    assert!(srt_s.contains("Hello everyone"));
+    assert!(!srt_s.contains("Olá pessoal"));
+
+    // One undo removes both tracks atomically.
+    let undone = session.undo();
+    assert_eq!(
+        undone
+            .rows
+            .iter()
+            .filter(|row| row.kind == RowKind::Text)
+            .count(),
+        0
+    );
+    assert_eq!(session.caption_count(), 0);
+
+    delete_project(made.path).expect("deleted");
+}
